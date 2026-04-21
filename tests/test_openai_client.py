@@ -128,6 +128,26 @@ def test_generate_image_n1_keeps_exact_output_path(tmp_path):
     assert paths[0].name == "foo.png"
 
 
+def test_generate_image_n1_autocorrects_mismatched_extension(tmp_path):
+    """n=1 でも output_path の拡張子と output_format がズレていたら補正される。"""
+    client = MagicMock()
+    client.images.generate.return_value = _make_response(n=1, b64=_fake_png_b64(b"jpg"))
+    out = tmp_path / "foo.png"  # 指定は .png
+    paths = generate_image(
+        client,
+        prompt="x",
+        size="auto",
+        quality="auto",
+        background="auto",
+        output_format="jpeg",  # しかし JPEG で保存
+        n=1,
+        output_path=str(out),
+    )
+    assert paths[0].name == "foo.jpg"
+    assert (tmp_path / "foo.jpg").exists()
+    assert not (tmp_path / "foo.png").exists()
+
+
 def test_generate_image_jpeg_uses_jpg_extension(tmp_path):
     client = MagicMock()
     client.images.generate.return_value = _make_response(n=2, b64=_fake_png_b64())
@@ -471,6 +491,23 @@ def test_generate_image_raises_on_empty_response_data():
             background="auto",
             output_format="png",
             n=1,
+        )
+
+
+def test_generate_image_raises_on_count_mismatch(tmp_path):
+    """OpenAIが返した画像数がリクエスト数と一致しない場合に明示的に失敗する。"""
+    client = MagicMock()
+    client.images.generate.return_value = _make_response(n=2, b64=_fake_png_b64())
+    with pytest.raises(RuntimeError, match="一致しませんでした"):
+        generate_image(
+            client,
+            prompt="x",
+            size="auto",
+            quality="auto",
+            background="auto",
+            output_format="png",
+            n=3,
+            output_path=str(tmp_path / "o.png"),
         )
 
 
@@ -826,13 +863,15 @@ def test_download_url_https_success_passes_timeout(monkeypatch):
     captured = {}
 
     class FakeResp:
+        headers: dict[str, str] = {}
+
         def __enter__(self):
             return self
 
         def __exit__(self, *args):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             return b"data"
 
     def fake_urlopen(url, timeout=None):
@@ -847,6 +886,50 @@ def test_download_url_https_success_passes_timeout(monkeypatch):
     result = _download_url("https://example.com/x.png")
     assert result == b"data"
     assert captured["timeout"] == 60
+
+
+def test_download_url_rejects_oversized_content_length(monkeypatch):
+    import src.openai_client as mod
+
+    class FakeResp:
+        headers = {"Content-Length": str(mod.MAX_DOWNLOAD_BYTES + 1)}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, size=-1):
+            return b""
+
+    monkeypatch.setattr(
+        mod.urllib.request, "urlopen", lambda url, timeout=None: FakeResp()
+    )
+    with pytest.raises(RuntimeError, match="上限"):
+        _download_url("https://example.com/big.png")
+
+
+def test_download_url_truncates_when_body_exceeds_limit(monkeypatch):
+    import src.openai_client as mod
+
+    class FakeResp:
+        headers: dict[str, str] = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, size=-1):
+            return b"x" * (mod.MAX_DOWNLOAD_BYTES + 1)
+
+    monkeypatch.setattr(
+        mod.urllib.request, "urlopen", lambda url, timeout=None: FakeResp()
+    )
+    with pytest.raises(RuntimeError, match="上限"):
+        _download_url("https://example.com/stream.png")
 
 
 def test_download_url_wraps_urlerror(monkeypatch):

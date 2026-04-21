@@ -24,6 +24,7 @@ from .config import (
     DEFAULT_SIZE,
     FORMAT_TO_EXT,
     IMAGE_MIME_TYPES,
+    MAX_DOWNLOAD_BYTES,
     MAX_INPUT_IMAGE_BYTES,
     MAX_N,
     MAX_PROMPT_CHARS,
@@ -256,6 +257,8 @@ def _resolve_output_paths(
         ) from e
 
     if n == 1:
+        if base.suffix.lower() != ext:
+            base = base.with_suffix(ext)
         return [base]
 
     stem = base.stem
@@ -276,8 +279,13 @@ def _save_response_images(
             "OpenAI APIが画像データを返しませんでした。プロンプトまたはパラメータを"
             "見直してください。"
         )
+    if len(data) != n:
+        raise RuntimeError(
+            "OpenAI APIが返した画像数がリクエスト数と一致しませんでした "
+            f"(requested={n}, received={len(data)})。"
+        )
 
-    paths = _resolve_output_paths(output_path, len(data), output_format)
+    paths = _resolve_output_paths(output_path, n, output_format)
     saved: list[Path] = []
     for item, path in zip(data, paths, strict=True):
         image_bytes = _extract_image_bytes(item)
@@ -319,7 +327,24 @@ def _download_url(url: str) -> bytes:
         with urllib.request.urlopen(  # noqa: S310 - scheme validated above
             url, timeout=_DOWNLOAD_TIMEOUT_SECONDS
         ) as resp:
-            return resp.read()
+            content_length = resp.headers.get("Content-Length")
+            if content_length is not None:
+                try:
+                    declared = int(content_length)
+                except ValueError:
+                    declared = None
+                if declared is not None and declared > MAX_DOWNLOAD_BYTES:
+                    raise RuntimeError(
+                        f"ダウンロードサイズが上限を超えています "
+                        f"(Content-Length={declared}, 上限={MAX_DOWNLOAD_BYTES})"
+                    )
+            buf = resp.read(MAX_DOWNLOAD_BYTES + 1)
+            if len(buf) > MAX_DOWNLOAD_BYTES:
+                raise RuntimeError(
+                    f"ダウンロードサイズが上限({MAX_DOWNLOAD_BYTES}バイト)を"
+                    "超えたため中断しました。"
+                )
+            return buf
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise RuntimeError(
             f"OpenAI画像URLのダウンロードに失敗しました (再試行可能): {e}"
