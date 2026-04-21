@@ -8,8 +8,8 @@ OpenAI の `gpt-image-2` を使った画像生成 MCP サーバです。Claude C
 - `generate_image`: テキスト指示から画像を生成（`gpt-image-2` / `gpt-image-1`）
 - `edit_image`: 1 枚以上の入力画像 + テキスト指示から画像を編集・合成（マスクオプションあり）
 - `size` / `quality` / `background` / `output_format` / `n` を指定可能
-- 生成画像は指定パスまたは一時ディレクトリに保存。MCP `Image` コンテンツブロック
-  として返すため、Claude Code 上で即プレビューされる
+- 生成画像は指定パスまたは OS の一時ディレクトリに保存。MCP `Image` コンテンツブロック
+  として返すため、対応クライアント（Claude Code 等）ではインラインで表示される
 - 保存先の絶対パスも併せて返すため、Codex / スクリプトから後続処理につなげやすい
 - 対応フォーマット (入力画像): `.png`, `.jpg`, `.jpeg`, `.webp`（各 25MB 以下）
 
@@ -111,18 +111,22 @@ env = { OPENAI_API_KEY = "sk-your-api-key-here" }
 
 | パラメータ | 型 | デフォルト | 説明 |
 |-----------|----|----------|------|
-| `prompt` | string | — | 必須。画像生成の指示（英語推奨、詳細な描写ほど効果的） |
+| `prompt` | string | — | 必須。画像生成の指示（英語推奨、詳細な描写ほど効果的、最大 32000 文字） |
 | `size` | string | `"auto"` | `"1024x1024"`, `"1536x1024"`, `"1024x1536"`, `"2048x2048"`, `"auto"` |
 | `quality` | string | `"high"` | `"low"`, `"medium"`, `"high"`, `"auto"` |
-| `background` | string | `"auto"` | `"opaque"`, `"transparent"`, `"auto"`（transparent は png / webp のみ） |
+| `background` | string | `"auto"` | `"opaque"`, `"transparent"`, `"auto"`（`transparent` は `output_format` が `png` / `webp` のときのみ指定可。`jpeg` 併用時は `ValueError` で拒否） |
 | `output_format` | string | `"png"` | `"png"`, `"jpeg"`, `"webp"` |
 | `n` | int | `1` | 生成枚数（1〜10） |
-| `output_path` | string \| null | `null` | 保存先の絶対パス。省略時は `/tmp/openai_gen_image_*` に保存 |
+| `output_path` | string \| null | `null` | 保存先の絶対パス。省略時は OS の一時ディレクトリ（Linux では通常 `/tmp/openai_gen_image_*`）に保存。既存ファイルは上書きされる |
 | `model` | string | `"gpt-image-2"` | 使用モデル |
 
 **戻り値:**
-- `Image` コンテンツブロック × `n` 枚（Claude Code で即プレビュー）
+- `Image` コンテンツブロック × `n` 枚（対応クライアントでインライン表示）
 - 保存先パス一覧を含む `TextContent` 1 件（Codex / スクリプトでのパス取得用）
+
+**拡張子の扱い:**
+- `n=1` のときは `output_path` のパスをそのまま使用（拡張子を置き換えない）
+- `n>1` のときは `{stem}_{i}` の連番に `output_format` 対応の拡張子（`.png` / `.jpg` / `.webp`）を付ける
 
 ### `edit_image`
 
@@ -131,16 +135,16 @@ env = { OPENAI_API_KEY = "sk-your-api-key-here" }
 
 | パラメータ | 型 | デフォルト | 説明 |
 |-----------|----|----------|------|
-| `prompt` | string | — | 必須。編集指示 |
-| `image_paths` | list[string] | — | 必須。入力画像の絶対パス配列（各 25MB 以下、複数指定可） |
-| `size` | string | `"auto"` | `generate_image` と同じ（`2048x2048` は非対応） |
-| `quality` | string | `"high"` | 同上 |
-| `background` | string | `"auto"` | 同上 |
-| `output_format` | string | `"png"` | 同上 |
-| `n` | int | `1` | 同上 |
-| `output_path` | string \| null | `null` | 同上 |
-| `mask_path` | string \| null | `null` | マスク画像の絶対パス。透明領域のみが編集対象 |
-| `model` | string | `"gpt-image-2"` | 同上 |
+| `prompt` | string | — | 必須。編集指示（最大 32000 文字） |
+| `image_paths` | list[string] | — | 必須。入力画像の絶対パス配列（各 25MB 以下、複数指定可、`.png`/`.jpg`/`.jpeg`/`.webp`） |
+| `size` | string | `"auto"` | `"1024x1024"`, `"1536x1024"`, `"1024x1536"`, `"auto"`（`2048x2048` は **非対応**） |
+| `quality` | string | `"high"` | `generate_image` と同じ |
+| `background` | string | `"auto"` | `generate_image` と同じ |
+| `output_format` | string | `"png"` | `generate_image` と同じ |
+| `n` | int | `1` | 1〜10 |
+| `output_path` | string \| null | `null` | `generate_image` と同じ |
+| `mask_path` | string \| null | `null` | マスク画像の絶対パス。透明領域のみが編集対象（インペインティング） |
+| `model` | string | `"gpt-image-2"` | `generate_image` と同じ |
 
 ## 使用例
 
@@ -162,7 +166,7 @@ output_path=/tmp/logo_transparent.png background=transparent
 |------|------------|-----------|
 | ドラフト・アイデア確認 | `low` / `medium` | `1024x1024` |
 | ドキュメント用図版 | `high` | `1024x1024` または `1536x1024` |
-| ポスター・印刷物 | `high` | `2048x2048`（`generate_image` のみ） |
+| ポスター・印刷物 | `high` | `2048x2048`（`generate_image` のみ、`edit_image` では非対応） |
 | 縦長バナー | `high` | `1024x1536` |
 
 ## トラブルシューティング
@@ -179,9 +183,17 @@ output_path=/tmp/logo_transparent.png background=transparent
 
 ## 一時ディレクトリについて
 
-`output_path` を指定しないと `/tmp/openai_gen_image_*` に自動保存されます。この
-ディレクトリは **自動で削除されません**。長期セッションで大量に生成する場合は、
-明示的に `output_path` を指定するか、OS の `/tmp` 自動クリーンアップに委ねてください。
+`output_path` を指定しないと、Python の `tempfile.mkdtemp` が選ぶ OS の一時ディレクトリ
+（Linux では通常 `/tmp/openai_gen_image_*`、macOS では `$TMPDIR` 配下の
+`/var/folders/.../openai_gen_image_*`、Windows では `%TEMP%` 配下）に自動保存されます。
+このディレクトリは **自動で削除されません**。長期セッションで大量に生成する場合は、
+明示的に `output_path` を指定するか、OS の一時ディレクトリ自動クリーンアップに委ねてください。
+
+## セキュリティ
+
+- OpenAI が `url` を含むレスポンスを返した場合、HTTPS スキームのみ許可して
+  ダウンロードします（SSRF 緩和）。`http` ほか非 HTTPS は `RuntimeError` で拒否。
+- ダウンロードには 60 秒のタイムアウトを設定しています。
 
 ## 開発
 

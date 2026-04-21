@@ -2,11 +2,27 @@ import logging
 from pathlib import Path
 from typing import Annotated
 
+import openai
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import TextContent
 from openai import OpenAI
 
-from .config import DEFAULT_MODEL, RECOMMENDED_MODELS
+from .config import (
+    DEFAULT_BACKGROUND,
+    DEFAULT_MODEL,
+    DEFAULT_N,
+    DEFAULT_OUTPUT_FORMAT,
+    DEFAULT_QUALITY,
+    DEFAULT_SIZE,
+    MAX_N,
+    MIN_N,
+    RECOMMENDED_MODELS,
+    SUPPORTED_BACKGROUNDS,
+    SUPPORTED_FORMATS,
+    SUPPORTED_QUALITIES,
+    SUPPORTED_SIZES_EDIT,
+    SUPPORTED_SIZES_GENERATE,
+)
 from .openai_client import create_client
 from .openai_client import edit_image as _edit_image
 from .openai_client import generate_image as _generate_image
@@ -25,44 +41,70 @@ def _get_client() -> OpenAI:
     return _client
 
 
-def _build_response(paths: list[Path]) -> list[Image | TextContent]:
-    blocks: list[Image | TextContent] = [Image(path=str(p)) for p in paths]
+def _reset_client_cache() -> None:
+    """認証エラー等でクライアント再初期化が必要になった場合に呼び出す。"""
+    global _client
+    _client = None
+
+
+def _build_response(paths: list[Path], output_format: str) -> list[Image | TextContent]:
+    blocks: list[Image | TextContent] = []
+    fmt = "jpeg" if output_format == "jpeg" else output_format
+    for p in paths:
+        try:
+            data = p.read_bytes()
+        except OSError:
+            logger.warning("生成画像を読み込めませんでした: %s", p)
+            continue
+        blocks.append(Image(data=data, format=fmt))
     summary = "\n".join(f"- {p}" for p in paths)
     blocks.append(TextContent(type="text", text=f"生成画像を保存しました:\n{summary}"))
     return blocks
 
 
+def _handle_exception(exc: BaseException) -> None:
+    cause = exc.__cause__
+    if isinstance(cause, openai.AuthenticationError):
+        _reset_client_cache()
+
+
+_SIZES_GEN_STR = " / ".join(f"'{s}'" for s in sorted(SUPPORTED_SIZES_GENERATE))
+_SIZES_EDIT_STR = " / ".join(f"'{s}'" for s in sorted(SUPPORTED_SIZES_EDIT))
+_QUALITIES_STR = " / ".join(f"'{q}'" for q in sorted(SUPPORTED_QUALITIES))
+_BACKGROUNDS_STR = " / ".join(f"'{b}'" for b in sorted(SUPPORTED_BACKGROUNDS))
+_FORMATS_STR = " / ".join(f"'{f}'" for f in sorted(SUPPORTED_FORMATS))
+
+
 @mcp.tool(structured_output=False)
 def generate_image(
     prompt: Annotated[str, "画像生成の指示テキスト（英語推奨、詳細な描写が有効）"],
-    size: Annotated[
-        str,
-        "画像サイズ。'1024x1024' / '1536x1024' / '1024x1536' / '2048x2048' / 'auto'",
-    ] = "auto",
+    size: Annotated[str, f"画像サイズ。{_SIZES_GEN_STR}"] = DEFAULT_SIZE,
     quality: Annotated[
         str,
-        "品質。'low' / 'medium' / 'high' / 'auto'。highは生成時間とコストが増加。",
-    ] = "high",
+        f"品質。{_QUALITIES_STR}。highは生成時間とコストが増加。",
+    ] = DEFAULT_QUALITY,
     background: Annotated[
         str,
-        "背景。'opaque' / 'transparent' / 'auto'。transparentはpng/webpのみ有効。",
-    ] = "auto",
-    output_format: Annotated[str, "出力形式。'png' / 'jpeg' / 'webp'"] = "png",
-    n: Annotated[int, "生成する画像枚数 (1〜10)"] = 1,
+        f"背景。{_BACKGROUNDS_STR}。transparentはpng/webpのみ有効。",
+    ] = DEFAULT_BACKGROUND,
+    output_format: Annotated[str, f"出力形式。{_FORMATS_STR}"] = DEFAULT_OUTPUT_FORMAT,
+    n: Annotated[int, f"生成する画像枚数 ({MIN_N}〜{MAX_N})"] = DEFAULT_N,
     output_path: Annotated[
         str | None,
-        "保存先の絶対パス。省略時は一時ディレクトリに自動保存。n>1の場合は"
-        "{stem}_{i}.{ext}として連番で保存。",
+        "保存先の絶対パス。省略時は OS の一時ディレクトリに自動保存（自動削除されない）。"
+        "n>1の場合は {stem}_{i}.{output_formatに対応する拡張子} として連番で保存。"
+        "既存ファイルは上書きされる。",
     ] = None,
     model: Annotated[
         str,
         f"使用モデル。推奨: {', '.join(RECOMMENDED_MODELS)}",
     ] = DEFAULT_MODEL,
 ) -> list[Image | TextContent]:
-    """OpenAI gpt-image-2でテキストから画像を生成します。
+    """OpenAI の画像生成モデル（デフォルト: gpt-image-2）でテキストから画像を生成します。
 
-    戻り値は生成画像のImageコンテンツブロックと、保存先パス一覧のテキストです。
-    Claude Codeでは画像が即時プレビューされます。
+    戻り値は生成画像の Image コンテンツブロックと、保存先パス一覧の TextContent です。
+    MCP Image コンテンツブロックを返すため、対応クライアント（Claude Code 等）では
+    インラインで表示されます。
     """
     try:
         client = _get_client()
@@ -77,9 +119,9 @@ def generate_image(
             output_path=output_path,
             model=model,
         )
-        return _build_response(paths)
-    except Exception:
-        logger.exception("generate_imageエラー")
+        return _build_response(paths, output_format)
+    except Exception as e:
+        _handle_exception(e)
         raise
 
 
@@ -89,25 +131,18 @@ def edit_image(
     image_paths: Annotated[
         list[str],
         "編集元の画像ファイルの絶対パス一覧 (.png/.jpg/.jpeg/.webp, 各25MB以下)。"
-        "gpt-image-2は複数画像を合成/参照した編集が可能。",
+        "複数指定で合成・参照可能。",
     ],
-    size: Annotated[
-        str,
-        "画像サイズ。'1024x1024' / '1536x1024' / '1024x1536' / '2048x2048' / 'auto'",
-    ] = "auto",
-    quality: Annotated[
-        str,
-        "品質。'low' / 'medium' / 'high' / 'auto'",
-    ] = "high",
-    background: Annotated[
-        str,
-        "背景。'opaque' / 'transparent' / 'auto'",
-    ] = "auto",
-    output_format: Annotated[str, "出力形式。'png' / 'jpeg' / 'webp'"] = "png",
-    n: Annotated[int, "生成する画像枚数 (1〜10)"] = 1,
+    size: Annotated[str, f"画像サイズ。{_SIZES_EDIT_STR}"] = DEFAULT_SIZE,
+    quality: Annotated[str, f"品質。{_QUALITIES_STR}"] = DEFAULT_QUALITY,
+    background: Annotated[str, f"背景。{_BACKGROUNDS_STR}"] = DEFAULT_BACKGROUND,
+    output_format: Annotated[str, f"出力形式。{_FORMATS_STR}"] = DEFAULT_OUTPUT_FORMAT,
+    n: Annotated[int, f"生成する画像枚数 ({MIN_N}〜{MAX_N})"] = DEFAULT_N,
     output_path: Annotated[
         str | None,
-        "保存先の絶対パス。省略時は一時ディレクトリに自動保存。",
+        "保存先の絶対パス。省略時は OS の一時ディレクトリに自動保存（自動削除されない）。"
+        "n>1の場合は {stem}_{i}.{output_formatに対応する拡張子} として連番で保存。"
+        "既存ファイルは上書きされる。",
     ] = None,
     mask_path: Annotated[
         str | None,
@@ -118,7 +153,7 @@ def edit_image(
         f"使用モデル。推奨: {', '.join(RECOMMENDED_MODELS)}",
     ] = DEFAULT_MODEL,
 ) -> list[Image | TextContent]:
-    """OpenAI gpt-image-2でテキスト指示と入力画像から画像を編集/合成します。
+    """OpenAI の画像編集モデル（デフォルト: gpt-image-2）で画像を編集/合成します。
 
     入力画像を参考にしたバリエーション生成、インペインティング（マスク指定）、
     複数画像の合成などが可能です。
@@ -138,13 +173,18 @@ def edit_image(
             model=model,
             mask_path=mask_path,
         )
-        return _build_response(paths)
-    except Exception:
-        logger.exception("edit_imageエラー")
+        return _build_response(paths, output_format)
+    except Exception as e:
+        _handle_exception(e)
         raise
 
 
 def main():
+    try:
+        _get_client()
+    except RuntimeError as e:
+        logger.error("openai-gen-image-mcp 起動失敗: %s", e)
+        raise SystemExit(1) from e
     mcp.run(transport="stdio")
 
 

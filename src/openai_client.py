@@ -1,8 +1,12 @@
 import base64
+import binascii
 import logging
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -11,19 +15,30 @@ import openai
 from openai import OpenAI
 
 from .config import (
+    DEFAULT_BACKGROUND,
     DEFAULT_MODEL,
+    DEFAULT_N,
+    DEFAULT_OUTPUT_FORMAT,
     DEFAULT_OUTPUT_PREFIX,
+    DEFAULT_QUALITY,
+    DEFAULT_SIZE,
     FORMAT_TO_EXT,
     IMAGE_MIME_TYPES,
     MAX_INPUT_IMAGE_BYTES,
+    MAX_N,
+    MAX_PROMPT_CHARS,
+    MIN_N,
     OPENAI_API_KEY,
     SUPPORTED_BACKGROUNDS,
     SUPPORTED_FORMATS,
     SUPPORTED_QUALITIES,
-    SUPPORTED_SIZES,
+    SUPPORTED_SIZES_EDIT,
+    SUPPORTED_SIZES_GENERATE,
 )
 
 logger = logging.getLogger(__name__)
+
+_DOWNLOAD_TIMEOUT_SECONDS = 60
 
 
 def create_client() -> OpenAI:
@@ -40,19 +55,24 @@ def generate_image(
     client: OpenAI,
     prompt: str,
     *,
-    size: str = "auto",
-    quality: str = "high",
-    background: str = "auto",
-    output_format: str = "png",
-    n: int = 1,
+    size: str = DEFAULT_SIZE,
+    quality: str = DEFAULT_QUALITY,
+    background: str = DEFAULT_BACKGROUND,
+    output_format: str = DEFAULT_OUTPUT_FORMAT,
+    n: int = DEFAULT_N,
     output_path: str | None = None,
     model: str = DEFAULT_MODEL,
 ) -> list[Path]:
-    """Generate images from a text prompt using OpenAI gpt-image-2.
+    """Generate images from a text prompt using the OpenAI Images API.
 
-    Returns a list of absolute paths to the saved image files.
+    デフォルトモデルは ``gpt-image-2``。``model`` 引数で他モデル（例: ``gpt-image-1``）
+    に切り替え可能。``output_path`` を指定しない場合は OS の一時ディレクトリに保存する。
+    既存ファイルがある場合は上書きされる。
     """
-    _validate_common_params(size, quality, background, output_format, n)
+    _validate_prompt(prompt)
+    _validate_common_params(
+        size, quality, background, output_format, n, SUPPORTED_SIZES_GENERATE
+    )
 
     kwargs = _build_image_kwargs(
         model=model,
@@ -67,7 +87,6 @@ def generate_image(
     try:
         response = client.images.generate(**kwargs)
     except openai.OpenAIError as e:
-        logger.exception("OpenAI画像生成エラー")
         raise _translate_openai_error(e) from e
 
     return _save_response_images(response, output_path, output_format, n)
@@ -78,23 +97,27 @@ def edit_image(
     prompt: str,
     image_paths: list[str],
     *,
-    size: str = "auto",
-    quality: str = "high",
-    background: str = "auto",
-    output_format: str = "png",
-    n: int = 1,
+    size: str = DEFAULT_SIZE,
+    quality: str = DEFAULT_QUALITY,
+    background: str = DEFAULT_BACKGROUND,
+    output_format: str = DEFAULT_OUTPUT_FORMAT,
+    n: int = DEFAULT_N,
     output_path: str | None = None,
     model: str = DEFAULT_MODEL,
     mask_path: str | None = None,
 ) -> list[Path]:
     """Edit images using a text prompt and one or more input images.
 
-    Returns a list of absolute paths to the saved image files.
+    ``image_paths`` と ``mask_path`` のファイルは本関数内で open / close される。
+    既存ファイルがある場合は上書きされる。
     """
     if not image_paths:
         raise ValueError("image_pathsには少なくとも1つの画像パスを指定してください。")
 
-    _validate_common_params(size, quality, background, output_format, n)
+    _validate_prompt(prompt)
+    _validate_common_params(
+        size, quality, background, output_format, n, SUPPORTED_SIZES_EDIT
+    )
     for p in image_paths:
         _validate_image_path(p)
     if mask_path is not None:
@@ -110,30 +133,27 @@ def edit_image(
         n=n,
     )
 
-    opened_files: list[Any] = []
-    try:
-        image_files = [open(p, "rb") for p in image_paths]
-        opened_files.extend(image_files)
+    with ExitStack() as stack:
+        image_files = [stack.enter_context(open(p, "rb")) for p in image_paths]
         kwargs["image"] = image_files if len(image_files) > 1 else image_files[0]
-
         if mask_path is not None:
-            mask_file = open(mask_path, "rb")
-            opened_files.append(mask_file)
-            kwargs["mask"] = mask_file
+            kwargs["mask"] = stack.enter_context(open(mask_path, "rb"))
 
         try:
             response = client.images.edit(**kwargs)
         except openai.OpenAIError as e:
-            logger.exception("OpenAI画像編集エラー")
             raise _translate_openai_error(e) from e
-    finally:
-        for f in opened_files:
-            try:
-                f.close()
-            except Exception:
-                logger.debug("ファイルクローズ失敗 (無視)", exc_info=True)
 
     return _save_response_images(response, output_path, output_format, n)
+
+
+def _validate_prompt(prompt: str) -> None:
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("promptは空でない文字列を指定してください。")
+    if len(prompt) > MAX_PROMPT_CHARS:
+        raise ValueError(
+            f"promptが長すぎます (上限{MAX_PROMPT_CHARS}文字): {len(prompt)}文字"
+        )
 
 
 def _build_image_kwargs(
@@ -158,11 +178,17 @@ def _build_image_kwargs(
 
 
 def _validate_common_params(
-    size: str, quality: str, background: str, output_format: str, n: int
+    size: str,
+    quality: str,
+    background: str,
+    output_format: str,
+    n: int,
+    allowed_sizes: Iterable[str],
 ) -> None:
-    if size not in SUPPORTED_SIZES:
+    allowed = set(allowed_sizes)
+    if size not in allowed:
         raise ValueError(
-            f"sizeは{sorted(SUPPORTED_SIZES)}のいずれかを指定してください: {size!r}"
+            f"sizeは{sorted(allowed)}のいずれかを指定してください: {size!r}"
         )
     if quality not in SUPPORTED_QUALITIES:
         raise ValueError(
@@ -179,8 +205,13 @@ def _validate_common_params(
             f"output_formatは{sorted(SUPPORTED_FORMATS)}のいずれかを指定してください: "
             f"{output_format!r}"
         )
-    if not isinstance(n, int) or n < 1 or n > 10:
-        raise ValueError(f"nは1〜10の整数を指定してください: {n!r}")
+    if background == "transparent" and output_format == "jpeg":
+        raise ValueError(
+            "background='transparent' は output_format='png' または 'webp' と"
+            "のみ併用可能です。"
+        )
+    if not isinstance(n, int) or isinstance(n, bool) or n < MIN_N or n > MAX_N:
+        raise ValueError(f"nは{MIN_N}〜{MAX_N}の整数を指定してください: {n!r}")
 
 
 def _validate_image_path(path: str) -> None:
@@ -216,12 +247,17 @@ def _resolve_output_paths(
     if not base.is_absolute():
         raise ValueError(f"output_pathは絶対パスで指定してください: {output_path!r}")
 
+    parent = base.parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise RuntimeError(
+            f"出力ディレクトリの作成に失敗しました: {parent} ({e})"
+        ) from e
+
     if n == 1:
-        base.parent.mkdir(parents=True, exist_ok=True)
         return [base]
 
-    parent = base.parent
-    parent.mkdir(parents=True, exist_ok=True)
     stem = base.stem
     return [parent / f"{stem}_{i + 1}{ext}" for i in range(n)]
 
@@ -229,7 +265,12 @@ def _resolve_output_paths(
 def _save_response_images(
     response: Any, output_path: str | None, output_format: str, n: int
 ) -> list[Path]:
-    data = getattr(response, "data", None) or []
+    if not hasattr(response, "data"):
+        raise RuntimeError(
+            f"OpenAI SDKレスポンス形式が想定外です (data属性なし): "
+            f"type={type(response).__name__}"
+        )
+    data = response.data or []
     if not data:
         raise RuntimeError(
             "OpenAI APIが画像データを返しませんでした。プロンプトまたはパラメータを"
@@ -238,23 +279,34 @@ def _save_response_images(
 
     paths = _resolve_output_paths(output_path, len(data), output_format)
     saved: list[Path] = []
-    for item, path in zip(data, paths, strict=False):
-        b64 = getattr(item, "b64_json", None)
-        url = getattr(item, "url", None)
-        if b64:
-            image_bytes = base64.b64decode(b64)
-        elif url:
-            image_bytes = _download_url(url)
-        else:
+    for item, path in zip(data, paths, strict=True):
+        image_bytes = _extract_image_bytes(item)
+        try:
+            path.write_bytes(image_bytes)
+        except OSError as e:
             raise RuntimeError(
-                "OpenAIレスポンスにb64_jsonもurlも含まれていませんでした。"
-            )
-        path.write_bytes(image_bytes)
+                f"画像保存に失敗しました: {path} ({e}) 保存済み: {saved}"
+            ) from e
         saved.append(path.resolve())
     return saved
 
 
-_DOWNLOAD_TIMEOUT_SECONDS = 60
+def _extract_image_bytes(item: Any) -> bytes:
+    b64 = getattr(item, "b64_json", None)
+    url = getattr(item, "url", None)
+    if b64:
+        try:
+            return base64.b64decode(b64)
+        except (binascii.Error, ValueError) as e:
+            raise RuntimeError(
+                f"OpenAIレスポンスのbase64デコードに失敗しました: {e}"
+            ) from e
+    if url:
+        logger.warning(
+            "OpenAIレスポンスにb64_jsonが含まれずURLダウンロードにフォールバックします"
+        )
+        return _download_url(url)
+    raise RuntimeError("OpenAIレスポンスにb64_jsonもurlも含まれていませんでした。")
 
 
 def _download_url(url: str) -> bytes:
@@ -263,32 +315,50 @@ def _download_url(url: str) -> bytes:
         raise RuntimeError(
             f"OpenAIレスポンスのURLスキームが想定外です (https必須): {scheme!r}"
         )
-    with urllib.request.urlopen(  # noqa: S310 - scheme validated above
-        url, timeout=_DOWNLOAD_TIMEOUT_SECONDS
-    ) as resp:
-        return resp.read()
+    try:
+        with urllib.request.urlopen(  # noqa: S310 - scheme validated above
+            url, timeout=_DOWNLOAD_TIMEOUT_SECONDS
+        ) as resp:
+            return resp.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise RuntimeError(
+            f"OpenAI画像URLのダウンロードに失敗しました (再試行可能): {e}"
+        ) from e
 
 
 def _translate_openai_error(e: openai.OpenAIError) -> Exception:
+    request_id = getattr(e, "request_id", None)
+    suffix = f" [request_id={request_id}]" if request_id else ""
+    type_name = type(e).__name__
+
     if isinstance(e, openai.BadRequestError):
         return ValueError(
-            "OpenAIがリクエストを拒否しました (プロンプト方針違反またはパラメータ不正の"
-            f"可能性): {e}"
+            f"OpenAIがリクエストを拒否しました (プロンプト方針違反または"
+            f"パラメータ不正の可能性) [{type_name}]{suffix}: {e}"
         )
     if isinstance(e, openai.AuthenticationError):
-        return RuntimeError(f"OpenAI認証エラー: APIキーを確認してください: {e}")
+        return RuntimeError(
+            f"OpenAI認証エラー: APIキーを確認してください [{type_name}]{suffix}: {e}"
+        )
     if isinstance(e, openai.PermissionDeniedError):
         return RuntimeError(
-            f"OpenAI権限エラー: 課金設定またはモデルへのアクセス権限を確認してください: {e}"
+            f"OpenAI権限エラー: 課金設定またはモデルへのアクセス権限を"
+            f"確認してください [{type_name}]{suffix}: {e}"
         )
     if isinstance(e, openai.RateLimitError):
         return RuntimeError(
-            f"OpenAIレート制限に達しました。しばらく待って再試行してください: {e}"
+            f"OpenAIレート制限に達しました。しばらく待って再試行してください "
+            f"[{type_name}]{suffix}: {e}"
         )
     if isinstance(e, openai.APITimeoutError | openai.APIConnectionError):
         return RuntimeError(
-            f"OpenAIへのネットワーク接続に失敗しました (再試行可能): {e}"
+            f"OpenAIへのネットワーク接続に失敗しました (再試行可能) "
+            f"[{type_name}]{suffix}: {e}"
         )
     if isinstance(e, openai.APIError):
-        return RuntimeError(f"OpenAI APIエラー (再試行可能な可能性あり): {e}")
-    return RuntimeError(f"OpenAI SDKエラー: {e}")
+        return RuntimeError(
+            f"OpenAI APIエラー (再試行可能性があります。HTTPステータスを確認して"
+            f"ください) [{type_name}]{suffix}: {e}"
+        )
+    logger.warning("未知のOpenAIErrorサブクラスを受信: %s", type_name)
+    return RuntimeError(f"OpenAI SDKエラー [{type_name}]{suffix}: {e}")
