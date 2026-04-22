@@ -160,15 +160,6 @@ edit_image で /tmp/logo.png を参考にして背景を透明にして。
 output_path=/tmp/logo_transparent.png background=transparent
 ```
 
-## 推奨プロンプト・品質設定
-
-| 用途 | 推奨 quality | 推奨 size |
-|------|------------|-----------|
-| ドラフト・アイデア確認 | `low` / `medium` | `1024x1024` |
-| ドキュメント用図版 | `high` | `1024x1024` または `1536x1024` |
-| ポスター・印刷物 | `high` | `2048x2048`（`generate_image` のみ、`edit_image` では非対応） |
-| 縦長バナー | `high` | `1024x1536` |
-
 ## トラブルシューティング
 
 | 症状 | 対処 |
@@ -211,7 +202,3 @@ uv run ruff check . --fix --unsafe-fixes
 # サーバ起動 (ローカル確認)
 OPENAI_API_KEY=sk-... uv run openai-gen-image-mcp
 ```
-
-## ライセンス
-
-MIT License (LICENSE ファイルを参照)
