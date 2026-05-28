@@ -120,11 +120,11 @@ def generate_image(
         f"使用モデル。推奨: {', '.join(RECOMMENDED_MODELS)}",
     ] = DEFAULT_MODEL,
 ) -> list[Image | TextContent]:
-    """OpenAI の画像生成モデル（デフォルト: gpt-image-2）でテキストから画像を生成します。
+    """設定済みバックエンドでテキストから画像を生成します。
 
-    戻り値は生成画像の Image コンテンツブロックと、保存先パス一覧の TextContent です。
-    MCP Image コンテンツブロックを返すため、対応クライアント（Claude Code 等）では
-    インラインで表示されます。
+    ``OPENAI_GEN_IMAGE_BACKEND=openai`` では OpenAI Images API を使用し、
+    ``codex`` では Codex CLI 経由で生成します。戻り値は生成画像の Image
+    コンテンツブロックと、保存先パス一覧の TextContent です。
     """
     try:
         if _validate_backend() == "codex":
@@ -185,10 +185,11 @@ def edit_image(
         f"使用モデル。推奨: {', '.join(RECOMMENDED_MODELS)}",
     ] = DEFAULT_MODEL,
 ) -> list[Image | TextContent]:
-    """OpenAI の画像編集モデル（デフォルト: gpt-image-2）で画像を編集/合成します。
+    """設定済みバックエンドで画像を編集/合成します。
 
-    入力画像を参考にしたバリエーション生成、インペインティング（マスク指定）、
-    複数画像の合成などが可能です。
+    ``OPENAI_GEN_IMAGE_BACKEND=openai`` では OpenAI Images API を使用し、
+    ``codex`` では Codex CLI 経由で編集します。入力画像を参考にした
+    バリエーション生成、インペインティング（マスク指定）、複数画像の合成などが可能です。
     """
     try:
         if _validate_backend() == "codex":
@@ -226,13 +227,13 @@ def edit_image(
 
 
 def main():
-    backend = _validate_backend()
-    if backend == "openai":
-        try:
+    try:
+        backend = _validate_backend()
+        if backend == "openai":
             _get_client()
-        except RuntimeError as e:
-            logger.error("openai-gen-image-mcp 起動失敗: %s", e)
-            raise SystemExit(1) from e
+    except RuntimeError as e:
+        logger.error("openai-gen-image-mcp 起動失敗: %s", e)
+        raise SystemExit(1) from e
     mcp.run(transport="stdio")
 
 

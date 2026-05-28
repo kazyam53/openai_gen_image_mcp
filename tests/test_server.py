@@ -270,3 +270,12 @@ def test_main_fail_fast_on_missing_api_key(monkeypatch):
 
     with pytest.raises(SystemExit):
         srv.main()
+
+
+def test_main_fail_fast_on_invalid_backend(monkeypatch):
+    import src.server as srv
+
+    monkeypatch.setattr(srv, "IMAGE_BACKEND", "invalid")
+
+    with pytest.raises(SystemExit):
+        srv.main()

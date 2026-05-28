@@ -384,6 +384,23 @@ def _validate_codex_result(message_path: Path, expected_paths: list[Path]) -> No
     if not isinstance(saved_paths, list):
         raise RuntimeError("Codexの最終応答に saved_paths 配列がありません。")
 
+    notes = result.get("notes")
+    if not isinstance(notes, str):
+        raise RuntimeError("Codexの最終応答に notes 文字列がありません。")
+
+    if not all(isinstance(path, str) for path in saved_paths):
+        raise RuntimeError(
+            "Codexの最終応答の saved_paths は文字列配列である必要があります。"
+        )
+
+    expected_resolved = [path.resolve() for path in expected_paths]
+    saved_resolved = [Path(path).resolve() for path in saved_paths]
+    if saved_resolved != expected_resolved:
+        raise RuntimeError(
+            "Codexの保存先応答が要求パスと一致しません "
+            f"(expected={expected_resolved}, saved={saved_resolved})"
+        )
+
     missing = [path for path in expected_paths if not path.exists()]
     if missing:
         raise RuntimeError(

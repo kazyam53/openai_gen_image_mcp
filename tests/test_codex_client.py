@@ -107,6 +107,70 @@ def test_run_codex_raises_when_file_missing(tmp_path, monkeypatch):
         )
 
 
+def test_run_codex_raises_when_notes_missing(tmp_path, monkeypatch):
+    out = tmp_path / "generated.png"
+
+    def fake_run(command, **kwargs):
+        message_path = Path(command[command.index("--output-last-message") + 1])
+        out.write_bytes(b"png")
+        message_path.write_text(
+            json.dumps({"saved_paths": [str(out)]}),
+            encoding="utf-8",
+        )
+        return _fake_completed()
+
+    monkeypatch.setattr(codex_client.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="notes"):
+        codex_client.generate_image(
+            prompt="a red square",
+            output_path=str(out),
+        )
+
+
+def test_run_codex_raises_when_saved_path_is_not_string(tmp_path, monkeypatch):
+    out = tmp_path / "generated.png"
+
+    def fake_run(command, **kwargs):
+        message_path = Path(command[command.index("--output-last-message") + 1])
+        out.write_bytes(b"png")
+        message_path.write_text(
+            json.dumps({"saved_paths": [123], "notes": "ok"}),
+            encoding="utf-8",
+        )
+        return _fake_completed()
+
+    monkeypatch.setattr(codex_client.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="文字列配列"):
+        codex_client.generate_image(
+            prompt="a red square",
+            output_path=str(out),
+        )
+
+
+def test_run_codex_raises_when_saved_paths_do_not_match(tmp_path, monkeypatch):
+    out = tmp_path / "generated.png"
+    other = tmp_path / "other.png"
+
+    def fake_run(command, **kwargs):
+        message_path = Path(command[command.index("--output-last-message") + 1])
+        out.write_bytes(b"png")
+        message_path.write_text(
+            json.dumps({"saved_paths": [str(other)], "notes": "ok"}),
+            encoding="utf-8",
+        )
+        return _fake_completed()
+
+    monkeypatch.setattr(codex_client.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="要求パスと一致しません"):
+        codex_client.generate_image(
+            prompt="a red square",
+            output_path=str(out),
+        )
+
+
 def test_run_codex_raises_on_nonzero_exit(tmp_path, monkeypatch):
     out = tmp_path / "generated.png"
     monkeypatch.setattr(
