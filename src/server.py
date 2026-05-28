@@ -22,7 +22,9 @@ from .config import (
     SUPPORTED_QUALITIES,
     SUPPORTED_SIZES_EDIT,
     SUPPORTED_SIZES_GENERATE,
+    IMAGE_BACKEND,
 )
+from . import codex_client
 from .openai_client import create_client
 from .openai_client import edit_image as _edit_image
 from .openai_client import generate_image as _generate_image
@@ -33,12 +35,30 @@ mcp = FastMCP(name="openai-gen-image")
 
 _client: OpenAI | None = None
 
+_SUPPORTED_BACKENDS = frozenset({"openai", "codex"})
+
 
 def _get_client() -> OpenAI:
     global _client
     if _client is None:
         _client = create_client()
     return _client
+
+
+def _validate_backend() -> str:
+    """画像生成バックエンド設定を検証する
+
+    Returns:
+        str: 検証済みのバックエンド名
+
+    """
+    if IMAGE_BACKEND not in _SUPPORTED_BACKENDS:
+        raise RuntimeError(
+            "OPENAI_GEN_IMAGE_BACKEND は "
+            f"{sorted(_SUPPORTED_BACKENDS)} のいずれかを指定してください: "
+            f"{IMAGE_BACKEND!r}"
+        )
+    return IMAGE_BACKEND
 
 
 def _reset_client_cache() -> None:
@@ -107,18 +127,30 @@ def generate_image(
     インラインで表示されます。
     """
     try:
-        client = _get_client()
-        paths = _generate_image(
-            client,
-            prompt=prompt,
-            size=size,
-            quality=quality,
-            background=background,
-            output_format=output_format,
-            n=n,
-            output_path=output_path,
-            model=model,
-        )
+        if _validate_backend() == "codex":
+            paths = codex_client.generate_image(
+                prompt=prompt,
+                size=size,
+                quality=quality,
+                background=background,
+                output_format=output_format,
+                n=n,
+                output_path=output_path,
+                model=model,
+            )
+        else:
+            client = _get_client()
+            paths = _generate_image(
+                client,
+                prompt=prompt,
+                size=size,
+                quality=quality,
+                background=background,
+                output_format=output_format,
+                n=n,
+                output_path=output_path,
+                model=model,
+            )
         return _build_response(paths, output_format)
     except Exception as e:
         _handle_exception(e)
@@ -159,20 +191,34 @@ def edit_image(
     複数画像の合成などが可能です。
     """
     try:
-        client = _get_client()
-        paths = _edit_image(
-            client,
-            prompt=prompt,
-            image_paths=image_paths,
-            size=size,
-            quality=quality,
-            background=background,
-            output_format=output_format,
-            n=n,
-            output_path=output_path,
-            model=model,
-            mask_path=mask_path,
-        )
+        if _validate_backend() == "codex":
+            paths = codex_client.edit_image(
+                prompt=prompt,
+                image_paths=image_paths,
+                size=size,
+                quality=quality,
+                background=background,
+                output_format=output_format,
+                n=n,
+                output_path=output_path,
+                model=model,
+                mask_path=mask_path,
+            )
+        else:
+            client = _get_client()
+            paths = _edit_image(
+                client,
+                prompt=prompt,
+                image_paths=image_paths,
+                size=size,
+                quality=quality,
+                background=background,
+                output_format=output_format,
+                n=n,
+                output_path=output_path,
+                model=model,
+                mask_path=mask_path,
+            )
         return _build_response(paths, output_format)
     except Exception as e:
         _handle_exception(e)
@@ -180,11 +226,13 @@ def edit_image(
 
 
 def main():
-    try:
-        _get_client()
-    except RuntimeError as e:
-        logger.error("openai-gen-image-mcp 起動失敗: %s", e)
-        raise SystemExit(1) from e
+    backend = _validate_backend()
+    if backend == "openai":
+        try:
+            _get_client()
+        except RuntimeError as e:
+            logger.error("openai-gen-image-mcp 起動失敗: %s", e)
+            raise SystemExit(1) from e
     mcp.run(transport="stdio")
 
 

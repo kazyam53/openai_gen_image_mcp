@@ -94,11 +94,51 @@ args = [
 env = { OPENAI_API_KEY = "sk-your-api-key-here" }
 ```
 
+### Codex 経由で画像生成する
+
+OpenAI API を直接呼ばず、Codex CLI のログイン済みセッションから built-in `image_gen`
+を使わせる場合は、`OPENAI_GEN_IMAGE_BACKEND=codex` を指定します。このモードでは
+`OPENAI_API_KEY` は不要です。
+
+```toml
+[mcp_servers.openai-gen-image]
+command = "uv"
+args = [
+  "run",
+  "--directory",
+  "/home/toyota/openai_gen_image_mcp",
+  "openai-gen-image-mcp",
+]
+env = { OPENAI_GEN_IMAGE_BACKEND = "codex" }
+```
+
+Git URL から起動する場合:
+
+```toml
+[mcp_servers.openai-gen-image]
+command = "uvx"
+args = [
+  "--from",
+  "git+https://github.com/kazyam53/openai_gen_image_mcp.git",
+  "openai-gen-image-mcp",
+]
+env = { OPENAI_GEN_IMAGE_BACKEND = "codex" }
+```
+
+Codex バックエンドは内部で `codex exec` を起動し、指定された `output_path` に画像を保存するよう
+Codex に依頼します。Codex CLI 側で built-in `image_gen` が利用できない環境では失敗します。
+また、MCP サーバ自身や OpenAI Images API を呼ばないようにプロンプトで明示して、再帰呼び出しを
+避けています。
+
 ## 環境変数
 
 | 変数名 | 必須 | 説明 |
 |--------|------|------|
-| `OPENAI_API_KEY` | ✅ | OpenAI API キー（`sk-...` で始まる文字列） |
+| `OPENAI_GEN_IMAGE_BACKEND` | 任意 | `"openai"`（デフォルト）または `"codex"`。`"codex"` の場合は Codex CLI 経由で生成 |
+| `OPENAI_API_KEY` | `openai` バックエンドのみ必須 | OpenAI API キー（`sk-...` で始まる文字列） |
+| `OPENAI_GEN_IMAGE_CODEX_COMMAND` | 任意 | Codex バックエンドで起動するコマンド。デフォルトは `codex` |
+| `OPENAI_GEN_IMAGE_CODEX_MODEL` | 任意 | Codex バックエンドの `codex exec --model` に渡すモデル名 |
+| `OPENAI_GEN_IMAGE_CODEX_TIMEOUT_SECONDS` | 任意 | Codex バックエンドのタイムアウト秒数。デフォルトは `900` |
 
 `claude mcp add` コマンドの `-e KEY=VALUE` で渡すのが簡単です。ローカル開発時は
 `.env` ファイルに記載することもできます（`.env.example` を参照）。

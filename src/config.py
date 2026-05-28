@@ -6,6 +6,12 @@ load_dotenv()
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
+IMAGE_BACKEND = os.getenv("OPENAI_GEN_IMAGE_BACKEND", "openai").strip().lower()
+
+CODEX_COMMAND = os.getenv("OPENAI_GEN_IMAGE_CODEX_COMMAND", "codex")
+CODEX_MODEL = os.getenv("OPENAI_GEN_IMAGE_CODEX_MODEL")
+CODEX_TIMEOUT_SECONDS = int(os.getenv("OPENAI_GEN_IMAGE_CODEX_TIMEOUT_SECONDS", "900"))
+
 DEFAULT_MODEL = "gpt-image-2"
 
 RECOMMENDED_MODELS = (

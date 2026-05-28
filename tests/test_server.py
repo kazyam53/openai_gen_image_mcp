@@ -114,6 +114,33 @@ def test_generate_image_tool_propagates_errors():
             )
 
 
+def test_generate_image_tool_uses_codex_backend(tmp_path, monkeypatch):
+    p = _write_bytes(tmp_path / "generated.png", b"img")
+
+    import src.server as srv
+
+    monkeypatch.setattr(srv, "IMAGE_BACKEND", "codex")
+    with (
+        patch("src.server._get_client") as mock_get_client,
+        patch("src.server.codex_client.generate_image", return_value=[p]) as mock_codex,
+    ):
+        from src.server import generate_image
+
+        result = generate_image(
+            prompt="a cat",
+            size="1024x1024",
+            quality="high",
+            background="auto",
+            output_format="png",
+            n=1,
+            output_path=str(p),
+        )
+
+    mock_get_client.assert_not_called()
+    assert mock_codex.call_args.kwargs["prompt"] == "a cat"
+    assert any(isinstance(r, Image) for r in result)
+
+
 def test_edit_image_tool_propagates_errors():
     with (
         patch("src.server._get_client", return_value=MagicMock()),
@@ -133,6 +160,35 @@ def test_edit_image_tool_propagates_errors():
                 output_path=None,
                 mask_path=None,
             )
+
+
+def test_edit_image_tool_uses_codex_backend(tmp_path, monkeypatch):
+    p = _write_bytes(tmp_path / "edited.png", b"edit")
+
+    import src.server as srv
+
+    monkeypatch.setattr(srv, "IMAGE_BACKEND", "codex")
+    with (
+        patch("src.server._get_client") as mock_get_client,
+        patch("src.server.codex_client.edit_image", return_value=[p]) as mock_codex,
+    ):
+        from src.server import edit_image
+
+        result = edit_image(
+            prompt="make it blue",
+            image_paths=["/tmp/a.png"],
+            size="auto",
+            quality="high",
+            background="auto",
+            output_format="png",
+            n=1,
+            output_path=str(p),
+            mask_path=None,
+        )
+
+    mock_get_client.assert_not_called()
+    assert mock_codex.call_args.kwargs["image_paths"] == ["/tmp/a.png"]
+    assert any(isinstance(r, Image) for r in result)
 
 
 def test_auth_error_resets_client_cache():
