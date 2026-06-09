@@ -22,7 +22,7 @@ OpenAI の `gpt-image-2` を使った画像生成 MCP サーバです。Claude C
 
 - Python 3.12 以上
 - [uv](https://docs.astral.sh/uv/) がインストール済み
-- OpenAI API キー（`sk-...` で始まる文字列）
+- OpenAI API キー（`sk-...` で始まる文字列）を.bashrcなどに環境変数として設定すること
 
 ### Git URL から直接インストール（推奨）
 
@@ -53,7 +53,7 @@ git clone https://github.com/kazyam53/openai_gen_image_mcp.git
 cd openai_gen_image_mcp
 uv sync
 claude mcp add openai-gen-image \
-  -e OPENAI_API_KEY=sk-your-api-key-here \
+  -e OPENAI_API_KEY='${OPENAI_API_KEY}' \
   -- uv run --directory "$(pwd)" openai-gen-image-mcp
 ```
 
@@ -72,7 +72,7 @@ claude mcp add openai-gen-image \
         "openai-gen-image-mcp"
       ],
       "env": {
-        "OPENAI_API_KEY": "sk-your-api-key-here"
+        "OPENAI_API_KEY": "${OPENAI_API_KEY}"
       }
     }
   }
@@ -91,7 +91,7 @@ args = [
   "git+https://github.com/kazyam53/openai_gen_image_mcp.git",
   "openai-gen-image-mcp",
 ]
-env = { OPENAI_API_KEY = "sk-your-api-key-here" }
+env = { OPENAI_API_KEY = "${OPENAI_API_KEY}" }
 ```
 
 ### Codex 経由で画像生成する
