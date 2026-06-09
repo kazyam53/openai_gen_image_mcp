@@ -4,7 +4,34 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
+def _get_int_env(name: str, default: int) -> int:
+    """環境変数から整数値を取得する
+
+    Args:
+        name (str): 環境変数名
+        default (int): 環境変数が未設定の場合のデフォルト値
+
+    Returns:
+        int: パース済みの整数値
+
+    """
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        return int(raw_value)
+    except ValueError as e:
+        raise RuntimeError(f"{name} は整数で指定してください: {raw_value!r}") from e
+
+
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+
+IMAGE_BACKEND = os.getenv("OPENAI_GEN_IMAGE_BACKEND", "openai").strip().lower()
+
+CODEX_COMMAND = os.getenv("OPENAI_GEN_IMAGE_CODEX_COMMAND", "codex")
+CODEX_MODEL = os.getenv("OPENAI_GEN_IMAGE_CODEX_MODEL")
+CODEX_TIMEOUT_SECONDS = _get_int_env("OPENAI_GEN_IMAGE_CODEX_TIMEOUT_SECONDS", 900)
 
 DEFAULT_MODEL = "gpt-image-2"
 
